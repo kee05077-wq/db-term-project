@@ -2,11 +2,12 @@
 {% set active = 'create' %}
 {% block title %}새 게시물 • Instagram{% endblock %}
 
-{# Bonus: Leaflet map resources #}
+{# Bonus: Leaflet map + exifr (reads GPS / capture time from photo metadata) #}
 {% block extra_head %}
 <link rel="stylesheet"
       href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exifr@7.1.3/dist/lite.umd.js"></script>
 {% endblock %}
 
 {% block content %}
@@ -32,12 +33,15 @@
 
     <textarea name="caption" rows="3"
               placeholder="문구를 입력하세요..."></textarea>
-    
-    {# Bonus: Optional photo location and capture time #}          
+
+    {# Bonus: Optional photo location and capture time #}
     <label>
       <input type="checkbox" id="location-toggle">
       촬영 위치 추가 (선택)
     </label>
+
+    {# Result of reading the photo's metadata #}
+    <p id="exif-status" hidden></p>
 
     <div id="location-section" hidden>
 
@@ -71,75 +75,150 @@
 </div>
 
 <script>
-  // Image preview
   const file = document.getElementById('file');
   const img = document.getElementById('preview');
-
-  file.addEventListener('change', () => {
-    if (!file.files[0]) return;
-    img.src = URL.createObjectURL(file.files[0]);
-    img.hidden = false;
-    document.getElementById('drop-text').hidden = true;
-  });
-
-  // Bonus: Optional location selection
   const toggle = document.getElementById('location-toggle');
   const section = document.getElementById('location-section');
   const latitude = document.getElementById('latitude');
   const longitude = document.getElementById('longitude');
   const takenAt = document.getElementById('taken-at');
   const selected = document.getElementById('selected-location');
+  const exifStatus = document.getElementById('exif-status');
 
   let map = null;
   let marker = null;
+  let exifTime = '';     // capture time read from the current photo
+  let autoFilled = false; // true while the location came from metadata
+
+  // Date -> "YYYY-MM-DDTHH:MM" (datetime-local input format)
+  function toLocalInput(d) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` +
+           `T${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function showStatus(text) {
+    exifStatus.textContent = text;
+    exifStatus.hidden = !text;
+  }
+
+  function ensureMap() {
+    if (map) return;
+    map = L.map('location-map').setView([36.5, 127.8], 7);
+
+    L.tileLayer(
+      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+      }
+    ).addTo(map);
+
+    // Manual selection (also lets the user correct an auto-filled point)
+    map.on('click', (e) => {
+      setPoint(e.latlng.lat, e.latlng.lng);
+      autoFilled = false;
+    });
+  }
+
+  function setPoint(lat, lng) {
+    latitude.value = lat.toFixed(6);
+    longitude.value = lng.toFixed(6);
+
+    if (marker) {
+      marker.setLatLng([lat, lng]);
+    } else {
+      marker = L.marker([lat, lng]).addTo(map);
+    }
+
+    selected.textContent =
+      `선택 위치: ${latitude.value}, ${longitude.value}`;
+  }
+
+  function clearLocation() {
+    latitude.value = '';
+    longitude.value = '';
+    takenAt.value = '';
+    selected.textContent = '선택된 위치 없음';
+    autoFilled = false;
+
+    if (marker) {
+      map.removeLayer(marker);
+      marker = null;
+    }
+  }
+
+  function openSection() {
+    toggle.checked = true;
+    section.hidden = false;
+    takenAt.required = true;
+    ensureMap();
+    setTimeout(() => map.invalidateSize(), 100);
+  }
+
+  // Bonus: read GPS / capture time from the photo's EXIF metadata
+  async function readExif(f) {
+    if (typeof exifr === 'undefined') return {};
+    let meta = null;
+    try { meta = await exifr.parse(f); } catch (e) {}
+    if (!meta) return {};
+
+    // exifr converts GPS to decimal latitude/longitude
+    const date = meta.DateTimeOriginal || meta.CreateDate;
+    const ok = Number.isFinite(meta.latitude) &&
+      Number.isFinite(meta.longitude) &&
+      !(meta.latitude === 0 && meta.longitude === 0);
+
+    return {
+      gps: ok ? { latitude: meta.latitude, longitude: meta.longitude } : null,
+      time: date instanceof Date && !isNaN(date) ? toLocalInput(date) : ''
+    };
+  }
+
+  file.addEventListener('change', async () => {
+    const f = file.files[0];
+    if (!f) return;
+
+    // Image preview
+    img.src = URL.createObjectURL(f);
+    img.hidden = false;
+    document.getElementById('drop-text').hidden = true;
+
+    // Drop values that were auto-filled from a previously selected photo
+    if (autoFilled) {
+      clearLocation();
+      toggle.checked = false;
+      section.hidden = true;
+      takenAt.required = false;
+    }
+
+    const { gps, time } = await readExif(f);
+    exifTime = time;
+
+    if (gps) {
+      // Metadata has a location: fill everything in automatically
+      openSection();
+      setPoint(gps.latitude, gps.longitude);
+      map.setView([gps.latitude, gps.longitude], 13);
+      if (time) takenAt.value = time;
+      autoFilled = true;
+      showStatus('사진 정보에서 촬영 위치' + (time ? '와 시간을' : '를') +
+                 ' 불러왔습니다. 지도를 눌러 수정할 수 있습니다.');
+    } else {
+      // No location in metadata: user adds it manually (optional)
+      if (toggle.checked && time && !takenAt.value) takenAt.value = time;
+      showStatus('사진에 위치 정보가 없습니다. 필요하면 직접 추가하세요.');
+    }
+  });
 
   toggle.addEventListener('change', () => {
-    section.hidden = !toggle.checked;
-    takenAt.required = toggle.checked;
-
     if (toggle.checked) {
-      if (!map) {
-        map = L.map('location-map')
-               .setView([36.5, 127.8], 7);
-
-        L.tileLayer(
-          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-          {
-            maxZoom: 19,
-            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-          }
-        ).addTo(map);
-
-        map.on('click', (e) => {
-          const lat = e.latlng.lat;
-          const lng = e.latlng.lng;
-
-          latitude.value = lat.toFixed(6);
-          longitude.value = lng.toFixed(6);
-
-          if (marker) {
-            marker.setLatLng([lat, lng]);
-          } else {
-            marker = L.marker([lat, lng]).addTo(map);
-          }
-
-          selected.textContent =
-            `선택 위치: ${latitude.value}, ${longitude.value}`;
-        });
-      }
-
-      setTimeout(() => map.invalidateSize(), 100);
-
+      openSection();
+      if (exifTime && !takenAt.value) takenAt.value = exifTime;
     } else {
-      latitude.value = '';
-      longitude.value = '';
-      takenAt.value = '';
-      selected.textContent = '선택된 위치 없음';
-
-      if (marker) {
-        map.removeLayer(marker);
-        marker = null;
-      }
+      section.hidden = true;
+      takenAt.required = false;
+      clearLocation();
     }
   });
 
