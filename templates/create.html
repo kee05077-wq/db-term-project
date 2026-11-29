@@ -1,30 +1,153 @@
 {% extends "base.html" %}
 {% set active = 'create' %}
 {% block title %}새 게시물 • Instagram{% endblock %}
+
+{# Bonus: Leaflet map resources #}
+{% block extra_head %}
+<link rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% endblock %}
+
 {% block content %}
 <div class="card form-card create">
   <h2>새 게시물 만들기</h2>
-  <form method="post" action="/create" enctype="multipart/form-data" class="stack">
+
+  <form method="post" action="/create"
+        enctype="multipart/form-data" class="stack">
+
     <label class="drop" id="drop">
       <img id="preview" alt="" hidden>
       <span id="drop-text">
-        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/></svg>
+        <svg viewBox="0 0 24 24">
+          <rect x="3" y="4" width="18" height="16" rx="3"/>
+          <circle cx="9" cy="10" r="2"/>
+          <path d="m21 16-5-5-9 9"/>
+        </svg>
         사진을 선택하세요
       </span>
-      <input type="file" name="image" accept="image/*" required id="file">
+      <input type="file" name="image"
+             accept="image/*" required id="file">
     </label>
-    <textarea name="caption" rows="3" placeholder="문구를 입력하세요..."></textarea>
-    <button class="btn-primary" type="submit">공유하기</button>
+
+    <textarea name="caption" rows="3"
+              placeholder="문구를 입력하세요..."></textarea>
+    
+    {# Bonus: Optional photo location and capture time #}          
+    <label>
+      <input type="checkbox" id="location-toggle">
+      촬영 위치 추가 (선택)
+    </label>
+
+    <div id="location-section" hidden>
+
+      <p>지도에서 사진을 촬영한 위치를 선택하세요.</p>
+
+      <div id="location-map"
+           style="height: 300px; margin: 12px 0;
+                  border-radius: 10px;">
+      </div>
+
+      <p id="selected-location">선택된 위치 없음</p>
+
+      <input type="hidden" name="latitude" id="latitude">
+      <input type="hidden" name="longitude" id="longitude">
+
+      <label for="taken-at">촬영 날짜 및 시간</label>
+      <input type="datetime-local"
+             name="taken_at" id="taken-at">
+
+    </div>
+
+    <button class="btn-primary" type="submit">
+      공유하기
+    </button>
+
   </form>
-  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+  {% if error %}
+    <p class="error">{{ error }}</p>
+  {% endif %}
 </div>
+
 <script>
-  const file = document.getElementById('file'), img = document.getElementById('preview');
+  // Image preview
+  const file = document.getElementById('file');
+  const img = document.getElementById('preview');
+
   file.addEventListener('change', () => {
     if (!file.files[0]) return;
     img.src = URL.createObjectURL(file.files[0]);
     img.hidden = false;
     document.getElementById('drop-text').hidden = true;
+  });
+
+  // Bonus: Optional location selection
+  const toggle = document.getElementById('location-toggle');
+  const section = document.getElementById('location-section');
+  const latitude = document.getElementById('latitude');
+  const longitude = document.getElementById('longitude');
+  const takenAt = document.getElementById('taken-at');
+  const selected = document.getElementById('selected-location');
+
+  let map = null;
+  let marker = null;
+
+  toggle.addEventListener('change', () => {
+    section.hidden = !toggle.checked;
+    takenAt.required = toggle.checked;
+
+    if (toggle.checked) {
+      if (!map) {
+        map = L.map('location-map')
+               .setView([36.5, 127.8], 7);
+
+        L.tileLayer(
+          'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          {
+            maxZoom: 19,
+            attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          }
+        ).addTo(map);
+
+        map.on('click', (e) => {
+          const lat = e.latlng.lat;
+          const lng = e.latlng.lng;
+
+          latitude.value = lat.toFixed(6);
+          longitude.value = lng.toFixed(6);
+
+          if (marker) {
+            marker.setLatLng([lat, lng]);
+          } else {
+            marker = L.marker([lat, lng]).addTo(map);
+          }
+
+          selected.textContent =
+            `선택 위치: ${latitude.value}, ${longitude.value}`;
+        });
+      }
+
+      setTimeout(() => map.invalidateSize(), 100);
+
+    } else {
+      latitude.value = '';
+      longitude.value = '';
+      takenAt.value = '';
+      selected.textContent = '선택된 위치 없음';
+
+      if (marker) {
+        map.removeLayer(marker);
+        marker = null;
+      }
+    }
+  });
+
+  document.querySelector('form').addEventListener('submit', (e) => {
+    if (toggle.checked && (!latitude.value || !longitude.value)) {
+      e.preventDefault();
+      alert('지도에서 촬영 위치를 선택하세요.');
+    }
   });
 </script>
 {% endblock %}
