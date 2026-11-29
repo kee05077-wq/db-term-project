@@ -1,4 +1,4 @@
-{# Bonus: Travel timeline with date filtering and interactive map #}
+{# Bonus: Travel timeline with date filtering, interactive map and route playback #}
 {% extends "base.html" %}
 {% if user.user_id == me %}{% set active = 'profile' %}{% endif %}
 {% block title %}여행 타임라인 • Instagram{% endblock %}
@@ -21,23 +21,23 @@
   <h2>여행 타임라인</h2>
 
   <form method="get"
-      action="/u/{{ user.user_id }}/timeline"
-      class="timeline-filter">
+        action="/u/{{ user.user_id }}/timeline"
+        class="timeline-filter">
 
-  <div class="timeline-dates">
-    <label>
-      시작일
-      <input type="date" name="start" value="{{ start }}">
-    </label>
+    <div class="timeline-dates">
+      <label>
+        시작일
+        <input type="date" name="start" value="{{ start }}">
+      </label>
 
-    <label>
-      종료일
-      <input type="date" name="end" value="{{ end }}">
-    </label>
-  </div>
+      <label>
+        종료일
+        <input type="date" name="end" value="{{ end }}">
+      </label>
+    </div>
 
-  <button class="btn-primary" type="submit">조회</button>
-</form>
+    <button class="btn-primary" type="submit">조회</button>
+  </form>
 
   {% if error %}
     <p class="error">{{ error }}</p>
@@ -45,12 +45,28 @@
 
   {% if posts %}
 
-    <div id="travel-map"
-         style="height: 400px; margin: 20px 0; border-radius: 12px;">
+    {# Bonus: route playback controls #}
+    <div class="tl-player">
+      <button type="button" class="btn-primary inline" id="tl-play">
+        ▶ 경로 재생
+      </button>
+      <span id="tl-progress">{{ posts | length }}곳의 여행 기록</span>
+    </div>
+
+    <div class="tl-map-wrap">
+      <div id="travel-map"></div>
+      <div id="tl-now" hidden>
+        <img id="tl-now-img" alt="">
+        <div>
+          <b id="tl-now-step"></b>
+          <span id="tl-now-date"></span>
+          <span id="tl-now-caption"></span>
+        </div>
+      </div>
     </div>
 
     {% for p in posts %}
-      <div class="card">
+      <div class="card tl-card" id="tl-card-{{ loop.index0 }}">
         <h3>{{ p.taken_at }}</h3>
 
         <a href="/p/{{ p.post_id }}">
@@ -65,6 +81,21 @@
     {% endfor %}
 
     <script>
+      // Timeline data (already sorted by taken_at on the server)
+      const stops = [
+        {% for p in posts %}
+        {
+          lat: {{ p.latitude | float | tojson }},
+          lng: {{ p.longitude | float | tojson }},
+          date: {{ (p.taken_at | string) | tojson }},
+          caption: {{ (p.caption or '') | tojson }},
+          img: {{ ('/static/' ~ p.image_path) | tojson }},
+          href: "/p/{{ p.post_id }}"
+        },
+        {% endfor %}
+      ];
+      const points = stops.map(s => [s.lat, s.lng]);
+
       const map = L.map('travel-map');
 
       L.tileLayer(
@@ -75,51 +106,190 @@
         }
       ).addTo(map);
 
-      const points = [];
-
-      {% for p in posts %}
-      {
-        const lat = {{ p.latitude | float | tojson }};
-        const lng = {{ p.longitude | float | tojson }};
-
-        points.push([lat, lng]);
-
+      // Markers with photo popups
+      const markers = stops.map((s, i) => {
         const popup = document.createElement('div');
 
         const date = document.createElement('p');
-        date.textContent = {{ (p.taken_at | string) | tojson }};
+        date.textContent = `${i + 1}. ${s.date}`;
         popup.appendChild(date);
 
         const link = document.createElement('a');
-        link.href = "/p/{{ p.post_id }}";
-
+        link.href = s.href;
         const image = document.createElement('img');
-        image.src = {{ ('/static/' ~ p.image_path) | tojson }};
+        image.src = s.img;
         image.style.width = '150px';
-
         link.appendChild(image);
         popup.appendChild(link);
 
-        L.marker([lat, lng])
-          .addTo(map)
-          .bindPopup(popup);
+        return L.marker([s.lat, s.lng]).addTo(map).bindPopup(popup);
+      });
+
+      // Static overview: whole route as a dashed line
+      const staticLine = L.polyline(points, {
+        color: '#3897f0', weight: 3, dashArray: '6, 8'
+      });
+
+      function showOverview() {
+        if (points.length === 1) {
+          map.setView(points[0], 13);
+        } else {
+          staticLine.addTo(map);
+          map.fitBounds(points, { padding: [30, 30], maxZoom: 13 });
+        }
       }
-      {% endfor %}
+      showOverview();
 
-      if (points.length === 1) {
-        map.setView(points[0], 13);
-      } else {
-        L.polyline(points, {
-          color: '#3897f0',
-          weight: 3,
-          dashArray: '6, 8'
-        }).addTo(map);
+      // ---------------- Bonus: route playback ----------------
+      const playBtn = document.getElementById('tl-play');
+      const progress = document.getElementById('tl-progress');
+      const nowBox = document.getElementById('tl-now');
+      const reduceMotion =
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-        map.fitBounds(points, {
-          padding: [30, 30],
-          maxZoom: 13
+      let playing = false;
+      let runId = 0;          // increments to cancel a running playback
+      let trail = null;       // solid line drawn while playing
+      let dot = null;         // moving position marker
+
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+      // Resolve when the map finishes moving (with a timeout fallback)
+      function moved(ms) {
+        return Promise.race([
+          new Promise(r => map.once('moveend', r)),
+          sleep(ms)
+        ]);
+      }
+
+      function setMarkerFocus(active) {
+        markers.forEach((m, i) => m.setOpacity(
+          active === null || i <= active ? 1 : 0.35));
+      }
+
+      function highlightCard(i) {
+        document.querySelectorAll('.tl-card.active')
+          .forEach(el => el.classList.remove('active'));
+        if (i !== null) {
+          document.getElementById(`tl-card-${i}`).classList.add('active');
+        }
+      }
+
+      function showNow(i) {
+        const s = stops[i];
+        document.getElementById('tl-now-img').src = s.img;
+        document.getElementById('tl-now-step').textContent =
+          `${i + 1} / ${stops.length}`;
+        document.getElementById('tl-now-date').textContent = s.date;
+        document.getElementById('tl-now-caption').textContent = s.caption;
+        nowBox.hidden = false;
+        progress.textContent = `${i + 1} / ${stops.length} · ${s.date}`;
+      }
+
+      // Draw the trail from a to b over `ms`, moving the dot along it
+      function drawSegment(a, b, ms, id) {
+        return new Promise(resolve => {
+          const start = performance.now();
+          const base = trail.getLatLngs().slice();
+          function frame(now) {
+            if (id !== runId) return resolve();
+            const t = Math.min(1, (now - start) / ms);
+            const e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+            const p = [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e];
+            trail.setLatLngs([...base, p]);
+            dot.setLatLng(p);
+            if (t < 1) requestAnimationFrame(frame); else resolve();
+          }
+          requestAnimationFrame(frame);
         });
       }
+
+      function stopPlayback() {
+        runId++;
+        playing = false;
+        if (trail) { map.removeLayer(trail); trail = null; }
+        if (dot) { map.removeLayer(dot); dot = null; }
+        map.closePopup();
+        nowBox.hidden = true;
+        setMarkerFocus(null);
+        highlightCard(null);
+        playBtn.textContent = '▶ 경로 재생';
+        progress.textContent = `${stops.length}곳의 여행 기록`;
+        showOverview();
+      }
+
+      async function play() {
+        const id = ++runId;
+        playing = true;
+        playBtn.textContent = '■ 정지';
+
+        map.removeLayer(staticLine);
+        map.closePopup();
+        setMarkerFocus(0);
+
+        const fly = reduceMotion ? 0.01 : 1.2;
+        const hold = reduceMotion ? 600 : 1600;
+
+        trail = L.polyline([points[0]], { color: '#3897f0', weight: 4 })
+          .addTo(map);
+        dot = L.circleMarker(points[0], {
+          radius: 7, color: '#fff', weight: 3,
+          fillColor: '#ed4956', fillOpacity: 1
+        }).addTo(map);
+
+        // First stop
+        map.flyTo(points[0], 12, { duration: fly });
+        await moved(fly * 1000 + 400);
+        if (id !== runId) return;
+        markers[0].openPopup();
+        highlightCard(0);
+        showNow(0);
+        await sleep(hold);
+
+        for (let i = 1; i < stops.length; i++) {
+          if (id !== runId) return;
+          map.closePopup();
+
+          // Zoom out to see the whole leg, then travel along it
+          map.flyToBounds([points[i - 1], points[i]], {
+            padding: [60, 60], maxZoom: 12, duration: fly
+          });
+          await moved(fly * 1000 + 400);
+          if (id !== runId) return;
+
+          await drawSegment(points[i - 1], points[i],
+                            reduceMotion ? 1 : 1400, id);
+          if (id !== runId) return;
+
+          setMarkerFocus(i);
+          markers[i].openPopup();
+          highlightCard(i);
+          showNow(i);
+          await sleep(hold);
+        }
+
+        if (id !== runId) return;
+
+        // Finish: show the whole travelled route
+        map.closePopup();
+        if (points.length > 1) {
+          map.flyToBounds(points, {
+            padding: [30, 30], maxZoom: 13, duration: fly
+          });
+        }
+        playing = false;
+        playBtn.textContent = '↺ 다시 재생';
+        progress.textContent = `여행 완료 · ${stops.length}곳`;
+      }
+
+      playBtn.addEventListener('click', () => {
+        if (playing) {
+          stopPlayback();
+        } else {
+          if (trail) stopPlayback();   // reset a finished playback
+          play();
+        }
+      });
     </script>
 
   {% elif not error %}
