@@ -100,7 +100,7 @@
       ];
       const points = stops.map(s => [s.lat, s.lng]);
 
-      const map = L.map('travel-map');
+      const map = L.map('travel-map', { zoomSnap: 0 });
 
       L.tileLayer(
         'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -145,9 +145,10 @@
       showOverview();
 
       // ------------------------------------------------------------
-      // Bonus: route playback (Google-Timeline-style trip animation)
-      // The camera follows a moving dot along the real road route
-      // between stops and draws the travelled line behind it.
+      // Bonus: route playback (Google-Timeline-visualizer-style video)
+      // A dot travels in straight lines from stop to stop, the camera
+      // stays locked on it and zooms out mid-leg on long jumps, and
+      // the travelled line is drawn behind it.
       // ------------------------------------------------------------
       const playBtn = document.getElementById('tl-play');
       const progress = document.getElementById('tl-progress');
@@ -158,12 +159,14 @@
       const reduceMotion =
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+      const STOP_ZOOM = 11;   // zoom while sitting at a stop
+      const HOLD_MS = 700;    // pause at each stop
+
       let playing = false;
       let runId = 0;          // increments to cancel a running playback
-      let legLines = [];      // lines drawn while playing
+      let trail = null;       // travelled line
       let dot = null;         // moving position marker
       let travelled = 0;      // metres travelled so far
-      const legCache = {};    // leg index -> Promise<{path, mode}>
 
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -176,53 +179,13 @@
         ]);
       }
 
-      // Curved line for legs with no road route (e.g. flights)
-      function arc(a, b) {
-        const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-        const ctrl = [mid[0] + (b[1] - a[1]) * 0.2,
-                      mid[1] - (b[0] - a[0]) * 0.2];
-        const pts = [];
-        for (let k = 0; k <= 80; k++) {
-          const t = k / 80, u = 1 - t;
-          pts.push([u * u * a[0] + 2 * u * t * ctrl[0] + t * t * b[0],
-                    u * u * a[1] + 2 * u * t * ctrl[1] + t * t * b[1]]);
-        }
-        return pts;
-      }
-
-      // Road route from stop i-1 to stop i (OSRM), falls back to an arc
-      function getLeg(i) {
-        if (legCache[i]) return legCache[i];
-        const a = points[i - 1], b = points[i];
-        legCache[i] = (async () => {
-          try {
-            const url = 'https://router.project-osrm.org/route/v1/driving/' +
-              `${a[1]},${a[0]};${b[1]},${b[0]}` +
-              '?overview=full&geometries=geojson';
-            const ctl = new AbortController();
-            const timer = setTimeout(() => ctl.abort(), 6000);
-            const res = await fetch(url, { signal: ctl.signal });
-            clearTimeout(timer);
-            const data = await res.json();
-            const r = data.code === 'Ok' && data.routes && data.routes[0];
-            // Reject absurd detours (unreachable by road)
-            if (r && r.distance < map.distance(a, b) * 3 + 2000) {
-              const path = r.geometry.coordinates.map(c => [c[1], c[0]]);
-              return { path: [a, ...path, b], mode: 'road' };
-            }
-          } catch (e) {}
-          return { path: arc(a, b), mode: 'fly' };
-        })();
-        return legCache[i];
-      }
-
-      // Zoom level that keeps enough context for a leg of this length
+      // How far the camera pulls back in the middle of a leg
       function legZoom(km) {
-        if (km > 250) return 8;
-        if (km > 100) return 9;
-        if (km > 30) return 10;
-        if (km > 8) return 12;
-        return 14;
+        if (km > 250) return 7;
+        if (km > 120) return 8;
+        if (km > 50) return 9;
+        if (km > 15) return 10;
+        return STOP_ZOOM;
       }
 
       function setMarkerFocus(active) {
@@ -254,33 +217,26 @@
         progress.textContent = `${i + 1} / ${stops.length} · ${s.date}`;
       }
 
-      // Move the dot along `path` over `ms`, camera locked on the dot
-      function travel(path, line, ms, zoom, id) {
-        const cum = [0];
-        for (let k = 1; k < path.length; k++) {
-          cum.push(cum[k - 1] + map.distance(path[k - 1], path[k]));
-        }
-        const total = cum[cum.length - 1] || 1;
+      // Straight leg a -> b over `ms`; camera follows the dot and
+      // dips from STOP_ZOOM down to `midZoom` and back
+      function travel(a, b, ms, midZoom, id) {
+        const total = map.distance(a, b);
         const base = travelled;
+        const done = trail.getLatLngs().slice();
 
         return new Promise(resolve => {
           const start = performance.now();
-          let k = 1;
           function frame(now) {
             if (id !== runId) return resolve();
             const t = Math.min(1, (now - start) / ms);
             const e = -(Math.cos(Math.PI * t) - 1) / 2;   // ease in-out
-            const d = e * total;
-            while (k < path.length - 1 && cum[k] < d) k++;
-            const seg = (cum[k] - cum[k - 1]) || 1;
-            const f = clamp((d - cum[k - 1]) / seg, 0, 1);
-            const p = [path[k - 1][0] + (path[k][0] - path[k - 1][0]) * f,
-                       path[k - 1][1] + (path[k][1] - path[k - 1][1]) * f];
+            const p = [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e];
+            const z = STOP_ZOOM - (STOP_ZOOM - midZoom) * Math.sin(Math.PI * t);
 
-            line.setLatLngs([...path.slice(0, k), p]);
+            trail.setLatLngs([...done, p]);
             dot.setLatLng(p);
-            map.setView(p, zoom, { animate: false });
-            showDist(base + d);
+            map.setView(p, z, { animate: false });
+            showDist(base + total * e);
 
             if (t < 1) {
               requestAnimationFrame(frame);
@@ -296,10 +252,8 @@
       function stopPlayback() {
         runId++;
         playing = false;
-        legLines.forEach(l => map.removeLayer(l));
-        legLines = [];
+        if (trail) { map.removeLayer(trail); trail = null; }
         if (dot) { map.removeLayer(dot); dot = null; }
-        map.closePopup();
         nowBox.hidden = true;
         hud.hidden = true;
         setMarkerFocus(null);
@@ -321,74 +275,44 @@
         hud.hidden = false;
         showDist(0);
 
-        const hold = reduceMotion ? 500 : 1500;
-        if (stops.length > 1) getLeg(1);       // prefetch first leg
-
+        trail = L.polyline([points[0]], {
+          color: '#1a73e8', weight: 4, opacity: 0.9
+        }).addTo(map);
         dot = L.circleMarker(points[0], {
           radius: 8, color: '#fff', weight: 3,
           fillColor: '#ed4956', fillOpacity: 1
         }).addTo(map);
 
         // Fly in to the first stop
-        map.flyTo(points[0], 13, { duration: reduceMotion ? 0.01 : 1.5 });
-        await moved(2000);
+        map.flyTo(points[0], STOP_ZOOM, { duration: reduceMotion ? 0.01 : 1 });
+        await moved(1300);
         if (id !== runId) return;
-        markers[0].openPopup();
         highlightCard(0);
         showNow(0);
-        await sleep(hold);
+        await sleep(HOLD_MS);
 
         for (let i = 1; i < stops.length; i++) {
           if (id !== runId) return;
-          const leg = await getLeg(i);
-          if (id !== runId) return;
-          if (i + 1 < stops.length) getLeg(i + 1);   // prefetch next leg
-
-          map.closePopup();
-          nowBox.hidden = true;
-
           const km = map.distance(points[i - 1], points[i]) / 1000;
-          const zoom = legZoom(km);
+          const ms = reduceMotion ? 1 : clamp(500 + km * 4, 700, 1800);
 
-          // Pull the camera back to the travel zoom, centred on the dot
-          map.flyTo(points[i - 1], zoom, { duration: reduceMotion ? 0.01 : 0.8 });
-          await moved(1200);
-          if (id !== runId) return;
-
-          const line = L.polyline([], leg.mode === 'road'
-            ? { color: '#1a73e8', weight: 5, opacity: 0.9 }
-            : { color: '#1a73e8', weight: 3, dashArray: '8, 8' }
-          ).addTo(map);
-          legLines.push(line);
-          dot.bringToFront();
-
-          const ms = reduceMotion ? 1 : clamp(km * 18, 2000, 5500);
-          await travel(leg.path, line, ms, zoom, id);
-          if (id !== runId) return;
-
-          // Arrive: zoom in on the stop and show the photo
-          map.flyTo(points[i], Math.min(zoom + 2, 14),
-                    { duration: reduceMotion ? 0.01 : 0.8 });
-          await moved(1200);
+          await travel(points[i - 1], points[i], ms, legZoom(km), id);
           if (id !== runId) return;
 
           setMarkerFocus(i);
-          markers[i].openPopup();
           highlightCard(i);
           showNow(i);
-          await sleep(hold);
+          await sleep(HOLD_MS);
         }
 
         if (id !== runId) return;
 
-        // Finish: zoom out over the whole travelled route
-        map.closePopup();
+        // Finish: zoom out over the whole route
         nowBox.hidden = true;
         if (points.length > 1) {
-          const all = legLines.flatMap(l => l.getLatLngs());
-          map.flyToBounds(all.length ? all : points, {
+          map.flyToBounds(points, {
             padding: [30, 30], maxZoom: 13,
-            duration: reduceMotion ? 0.01 : 2
+            duration: reduceMotion ? 0.01 : 1.5
           });
         }
         playing = false;
