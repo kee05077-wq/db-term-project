@@ -4,7 +4,7 @@ import os
 import re
 import secrets
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -15,7 +15,7 @@ from markupsafe import Markup, escape
 from mysql.connector import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
 
-from db import execute, query
+from db import execute, query, create_post_with_location
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "static" / "uploads"
@@ -245,21 +245,83 @@ def create_page(request: Request):
     require_login(request)
     return render(request, "create.html")
 
-
+# Bonus: Photo upload with optional location and capture time
 @app.post("/create")
-async def create_post(request: Request, image: UploadFile = File(...), caption: str = Form("")):
+async def create_post(
+    request: Request,
+    image: UploadFile = File(...),
+    caption: str = Form(""),
+    latitude: str = Form(""),
+    longitude: str = Form(""),
+    taken_at: str = Form("")
+):
     me = require_login(request)
+
     ext = Path(image.filename or "").suffix.lower()
+
     if ext not in ALLOWED_EXT:
-        return render(request, "create.html", error="jpg, png, gif, webp 이미지만 올릴 수 있습니다.")
+        return render(
+            request, "create.html",
+            error="jpg, png, gif, webp 이미지만 올릴 수 있습니다."
+        )
+
     data = await image.read()
+
     if not data or len(data) > MAX_UPLOAD:
-        return render(request, "create.html", error="10MB 이하의 이미지를 선택하세요.")
+        return render(
+            request, "create.html",
+            error="10MB 이하의 이미지를 선택하세요."
+        )
+
+    # Validate optional location information
+    lat = None
+    lng = None
+    photo_time = None
+
+    if latitude or longitude or taken_at:
+        try:
+            lat = float(latitude)
+            lng = float(longitude)
+
+            if not (-90 <= lat <= 90):
+                raise ValueError()
+
+            if not (-180 <= lng <= 180):
+                raise ValueError()
+
+            photo_time = datetime.strptime(
+                taken_at, "%Y-%m-%dT%H:%M"
+            )
+
+        except ValueError:
+            return render(
+                request, "create.html",
+                error="위치와 촬영시간을 올바르게 입력하세요."
+            )
+
+    # Save image
     filename = f"{uuid.uuid4().hex}{ext}"
-    (UPLOAD_DIR / filename).write_bytes(data)
-    post_id = execute("INSERT INTO Post (author_id, image_path, caption) VALUES (%s, %s, %s)",
-                      (me, f"uploads/{filename}", caption.strip() or None))
-    return RedirectResponse(f"/p/{post_id}", status_code=303)
+    file_path = UPLOAD_DIR / filename
+    file_path.write_bytes(data)
+
+    # Save post and optional location
+    try:
+        post_id = create_post_with_location(
+            me,
+            f"uploads/{filename}",
+            caption.strip() or None,
+            lat,
+            lng,
+            photo_time
+        )
+
+    except Exception:
+        file_path.unlink(missing_ok=True)
+        raise
+
+    return RedirectResponse(
+        f"/p/{post_id}", status_code=303
+    )
 
 
 @app.get("/p/{post_id}")
@@ -397,3 +459,52 @@ def search(request: Request, q: str = ""):
             (me, like, like),
         )
     return render(request, "search.html", q=q, people=people)
+
+# Bonus: Date-based travel timeline
+@app.get("/u/{user_id}/timeline")
+def timeline(request: Request, user_id: str,
+             start: str = "", end: str = ""):
+    me = require_login(request)
+    user = profile_header(me, user_id)
+
+    if not user:
+        return render(request, "not_found.html")
+
+    sql = """
+        SELECT p.post_id, p.image_path, p.caption,
+               pl.latitude, pl.longitude, pl.taken_at
+        FROM Post p
+        JOIN PhotoLocation pl ON p.post_id = pl.post_id
+        WHERE p.author_id = %s
+    """
+    params = [user_id]
+
+    try:
+        if start:
+            start_date = datetime.strptime(start, "%Y-%m-%d")
+            sql += " AND pl.taken_at >= %s"
+            params.append(start_date)
+
+        if end:
+            end_date = datetime.strptime(end, "%Y-%m-%d")
+            sql += " AND pl.taken_at < %s"
+            params.append(end_date + timedelta(days=1))
+
+        if start and end and start_date > end_date:
+            raise ValueError()
+
+    except ValueError:
+        return render(
+            request, "timeline.html",
+            user=user, posts=[], start=start, end=end,
+            error="조회 기간을 올바르게 입력하세요."
+        )
+
+    sql += " ORDER BY pl.taken_at ASC, p.post_id ASC"
+
+    posts = query(sql, tuple(params))
+
+    return render(
+        request, "timeline.html",
+        user=user, posts=posts, start=start, end=end
+    )

@@ -1,0 +1,131 @@
+{# Bonus: Travel timeline with date filtering and interactive map #}
+{% extends "base.html" %}
+{% if user.user_id == me %}{% set active = 'profile' %}{% endif %}
+{% block title %}여행 타임라인 • Instagram{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+{% endblock %}
+
+{% block content %}
+<div class="profile">
+  {% include "_profile_head.html" %}
+
+  <div class="tabbar">
+    <a class="tab" href="/u/{{ user.user_id }}">게시물</a>
+    <span class="tab active">여행 타임라인</span>
+  </div>
+
+  <h2>여행 타임라인</h2>
+
+  <form method="get"
+      action="/u/{{ user.user_id }}/timeline"
+      class="timeline-filter">
+
+  <div class="timeline-dates">
+    <label>
+      시작일
+      <input type="date" name="start" value="{{ start }}">
+    </label>
+
+    <label>
+      종료일
+      <input type="date" name="end" value="{{ end }}">
+    </label>
+  </div>
+
+  <button class="btn-primary" type="submit">조회</button>
+</form>
+
+  {% if error %}
+    <p class="error">{{ error }}</p>
+  {% endif %}
+
+  {% if posts %}
+
+    <div id="travel-map"
+         style="height: 400px; margin: 20px 0; border-radius: 12px;">
+    </div>
+
+    {% for p in posts %}
+      <div class="card">
+        <h3>{{ p.taken_at }}</h3>
+
+        <a href="/p/{{ p.post_id }}">
+          <img src="/static/{{ p.image_path }}"
+               alt="" style="width: 100%; max-width: 400px;">
+        </a>
+
+        <p>{{ p.caption or '' }}</p>
+        <p>위도: {{ p.latitude }}</p>
+        <p>경도: {{ p.longitude }}</p>
+      </div>
+    {% endfor %}
+
+    <script>
+      const map = L.map('travel-map');
+
+      L.tileLayer(
+        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+        {
+          maxZoom: 19,
+          attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        }
+      ).addTo(map);
+
+      const points = [];
+
+      {% for p in posts %}
+      {
+        const lat = {{ p.latitude | float | tojson }};
+        const lng = {{ p.longitude | float | tojson }};
+
+        points.push([lat, lng]);
+
+        const popup = document.createElement('div');
+
+        const date = document.createElement('p');
+        date.textContent = {{ (p.taken_at | string) | tojson }};
+        popup.appendChild(date);
+
+        const link = document.createElement('a');
+        link.href = "/p/{{ p.post_id }}";
+
+        const image = document.createElement('img');
+        image.src = {{ ('/static/' ~ p.image_path) | tojson }};
+        image.style.width = '150px';
+
+        link.appendChild(image);
+        popup.appendChild(link);
+
+        L.marker([lat, lng])
+          .addTo(map)
+          .bindPopup(popup);
+      }
+      {% endfor %}
+
+      if (points.length === 1) {
+        map.setView(points[0], 13);
+      } else {
+        L.polyline(points, {
+          color: '#3897f0',
+          weight: 3,
+          dashArray: '6, 8'
+        }).addTo(map);
+
+        map.fitBounds(points, {
+          padding: [30, 30],
+          maxZoom: 13
+        });
+      }
+    </script>
+
+  {% elif not error %}
+    <div class="empty">
+      <h3>해당 기간의 여행 사진이 없습니다.</h3>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}
