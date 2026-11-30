@@ -16,6 +16,7 @@ from mysql.connector import IntegrityError
 from starlette.middleware.sessions import SessionMiddleware
 
 from db import execute, query, create_post_with_location
+from regions import region_name
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "static" / "uploads"
@@ -113,6 +114,7 @@ def avatar_color(user_id):
 
 templates.env.filters["time_ago"] = time_ago
 templates.env.filters["avatar_color"] = avatar_color
+templates.env.globals["region_name"] = region_name
 templates.env.globals["link_mentions"] = link_mentions
 
 
