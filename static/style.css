@@ -300,15 +300,72 @@ h3 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
   white-space: nowrap;
 }
 
-.tl-card {
-  border-left: 3px solid transparent;
-  padding-left: 12px;
-  transition: border-color .3s, background .3s;
+/* Timeline carousel: one centred photo card with arrow buttons */
+.tl-carousel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  margin: 24px 0 8px;
 }
 
-.tl-card.active {
-  border-left-color: #3897f0;
-  background: #f0f7ff;
+.tl-slides { width: 100%; max-width: 420px; }
+
+.tl-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid #dbdbdb;
+  border-radius: 12px;
+  background: #fff;
+  text-align: center;
+}
+
+.tl-card[hidden] { display: none; }
+
+.tl-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tl-place { font-weight: 600; font-size: 16px; }
+.tl-date { color: #8e8e8e; font-size: 13px; }
+
+.tl-card img {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+}
+
+.tl-caption { margin: 0; }
+
+.tl-open { text-decoration: none; }
+
+.tl-nav {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid #dbdbdb;
+  background: #fff;
+  font-size: 28px;
+  line-height: 1;
+  cursor: pointer;
+  color: #262626;
+}
+
+.tl-nav:hover { background: #fafafa; }
+
+.tl-counter {
+  text-align: center;
+  color: #8e8e8e;
+  font-size: 13px;
+  margin: 0 0 24px;
 }
 
 /* Playback HUD: current date and distance travelled */

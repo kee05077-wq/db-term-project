@@ -69,20 +69,27 @@
       </div>
     </div>
 
-    {% for p in posts %}
-      <div class="card tl-card" id="tl-card-{{ loop.index0 }}">
-        <h3>{{ p.taken_at }}</h3>
-
-        <a href="/p/{{ p.post_id }}">
-          <img src="/static/{{ p.image_path }}"
-               alt="" style="width: 100%; max-width: 400px;">
-        </a>
-
-        <p>{{ p.caption or '' }}</p>
-        <p>위도: {{ p.latitude }}</p>
-        <p>경도: {{ p.longitude }}</p>
+    {# Bonus: one photo at a time, flipped with the arrow buttons #}
+    <div class="tl-carousel">
+      <button type="button" class="tl-nav" id="tl-prev" aria-label="이전 사진">&#8249;</button>
+      <div class="tl-slides">
+        {% for p in posts %}
+          <div class="tl-card" id="tl-card-{{ loop.index0 }}"{% if not loop.first %} hidden{% endif %}>
+            <div class="tl-card-meta">
+              <span class="tl-place">📍 {{ region_name(p.latitude, p.longitude) }}</span>
+              <span class="tl-date">{{ p.taken_at.strftime('%Y.%m.%d %H:%M') }}</span>
+            </div>
+            <a href="/p/{{ p.post_id }}">
+              <img src="/static/{{ p.image_path }}" alt="{{ p.caption or '' }}">
+            </a>
+            {% if p.caption %}<p class="tl-caption">{{ p.caption }}</p>{% endif %}
+            <a class="btn-primary inline tl-open" href="/p/{{ p.post_id }}">게시물 보기</a>
+          </div>
+        {% endfor %}
       </div>
-    {% endfor %}
+      <button type="button" class="tl-nav" id="tl-next" aria-label="다음 사진">&#8250;</button>
+    </div>
+    <p class="tl-counter" id="tl-counter">1 / {{ posts | length }}</p>
 
     <script>
       // Timeline data (already sorted by taken_at on the server)
@@ -92,6 +99,7 @@
           lat: {{ p.latitude | float | tojson }},
           lng: {{ p.longitude | float | tojson }},
           date: {{ (p.taken_at | string) | tojson }},
+          place: {{ region_name(p.latitude, p.longitude) | tojson }},
           caption: {{ (p.caption or '') | tojson }},
           img: {{ ('/static/' ~ p.image_path) | tojson }},
           href: "/p/{{ p.post_id }}"
@@ -115,7 +123,7 @@
         const popup = document.createElement('div');
 
         const date = document.createElement('p');
-        date.textContent = `${i + 1}. ${s.date}`;
+        date.textContent = `${i + 1}. ${s.place} · ${s.date}`;
         popup.appendChild(date);
 
         const link = document.createElement('a');
@@ -126,7 +134,8 @@
         link.appendChild(image);
         popup.appendChild(link);
 
-        return L.marker([s.lat, s.lng]).addTo(map).bindPopup(popup);
+        return L.marker([s.lat, s.lng]).addTo(map).bindPopup(popup)
+          .on('click', () => showCard(i));
       });
 
       // Static overview: whole route as a dashed line
@@ -193,12 +202,26 @@
           active === null || i <= active ? 1 : 0.35));
       }
 
+      // Carousel: show one card, flip with the arrows or the keyboard
+      let current = 0;
+      function showCard(i) {
+        current = (i + stops.length) % stops.length;
+        document.querySelectorAll('.tl-card').forEach((el, k) => {
+          el.hidden = k !== current;
+        });
+        document.getElementById('tl-counter').textContent =
+          `${current + 1} / ${stops.length}`;
+      }
+      document.getElementById('tl-prev').addEventListener('click', () => showCard(current - 1));
+      document.getElementById('tl-next').addEventListener('click', () => showCard(current + 1));
+      document.addEventListener('keydown', e => {
+        if (e.target.closest('input, textarea')) return;
+        if (e.key === 'ArrowLeft') showCard(current - 1);
+        if (e.key === 'ArrowRight') showCard(current + 1);
+      });
+
       function highlightCard(i) {
-        document.querySelectorAll('.tl-card.active')
-          .forEach(el => el.classList.remove('active'));
-        if (i !== null) {
-          document.getElementById(`tl-card-${i}`).classList.add('active');
-        }
+        if (i !== null) showCard(i);
       }
 
       function showDist(m) {
@@ -210,7 +233,7 @@
         document.getElementById('tl-now-img').src = s.img;
         document.getElementById('tl-now-step').textContent =
           `${i + 1} / ${stops.length}`;
-        document.getElementById('tl-now-date').textContent = s.date;
+        document.getElementById('tl-now-date').textContent = `${s.place} · ${s.date}`;
         document.getElementById('tl-now-caption').textContent = s.caption;
         nowBox.hidden = false;
         hudDate.textContent = s.date.slice(0, 10);
